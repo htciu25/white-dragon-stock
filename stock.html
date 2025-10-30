@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<title>📈 台股智慧分析儀表板</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<script src="https://cdn.plot.ly/plotly-2.31.1.min.js"></script>
+<style>
+body {
+  background: #f5f7fa;
+  font-family: "微軟正黑體";
+}
+.container { max-width: 1180px; margin: auto; }
+h3.title { font-weight: 700; color:#0056b3; margin-bottom:1rem; }
+.card {
+  border: none;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.05);
+  background: #fff;
+  margin-bottom: 1rem;
+}
+.metric-badge {
+  display:inline-block;
+  padding:4px 10px;
+  border-radius:999px;
+  font-size:0.85rem;
+  margin:3px 5px 3px 0;
+}
+.section-title { font-weight:600; margin-bottom:.4rem; }
+.small-hint { font-size:0.8rem; color:#6b7280; margin-left:.35rem; }
+.trend-up { color:#00a650; font-weight:600; }
+.trend-down { color:#d90429; font-weight:600; }
+.trend-neutral { color:#555; }
+.badge-blue { background:#cce5ff; color:#004085; }
+.badge-red { background:#f8d7da; color:#721c24; }
+.badge-green { background:#d4edda; color:#155724; }
+.badge-gray { background:#e2e3e5; color:#383d41; }
+.hashtag {
+  display:inline-block;
+  background:rgba(0,123,255,0.1);
+  border:1px solid rgba(0,123,255,0.2);
+  padding:3px 10px;
+  border-radius:999px;
+  margin:2px 4px 0 0;
+  font-size:0.78rem;
+}
+#gauges-row {
+  display:flex;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.gauge-box {
+  flex:1 1 270px;
+  background:#fff;
+  border-radius:12px;
+}
+</style>
+</head>
+<body>
+<div class="container py-4">
+  <h3 class="title">📊 台股智慧分析儀表板（進階版：顏色＋停損＋儀表圖）</h3>
+
+  <!-- 股票輸入列 -->
+  <form id="stockForm" class="mb-3">
+    <div class="row g-2 align-items-center">
+      <div class="col-auto"><label class="col-form-label">股票代碼</label></div>
+      <div class="col-auto"><input type="text" class="form-control" id="symbol" value="2330" required></div>
+      <div class="col-auto"><button class="btn btn-primary px-4 shadow-sm">分析</button></div>
+    </div>
+  </form>
+
+  <!-- 基本資料 -->
+  <div id="basic" class="card p-3"></div>
+
+  <!-- 綜合分析 -->
+  <div id="summary" class="card p-3"></div>
+
+  <!-- 趨勢儀表圖＋燈號＋hashtag -->
+  <div id="trendSection" class="card p-3">
+    <h5>📈 趨勢儀表板</h5>
+    <div id="trendLight" class="mb-2"></div>
+    <div id="gauges-row" class="mb-2">
+      <div id="rsiGauge" class="gauge-box"></div>
+      <div id="macdGauge" class="gauge-box"></div>
+    </div>
+    <div id="hashtags" class="mt-2"></div>
+  </div>
+
+  <!-- 圖表 -->
+  <div id="chart" class="mt-3"></div>
+</div>
+
+<script>
+// ===== Helper =====
+async function fetchJSON(url){
+  const res = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`);
+  return await res.json();
+}
+function calcMA(arr,n){return arr.map((_,i)=>i<n-1?null:arr.slice(i-n+1,i+1).reduce((a,b)=>a+b,0)/n);}
+function calcRSI(prices,n=14){
+  let rsi=[null];
+  for(let i=1;i<prices.length;i++){
+    const slice=prices.slice(Math.max(0,i-n+1),i+1);
+    const diffs=slice.map((v,j,a)=>j>0?v-a[j-1]:0).slice(1);
+    const gains=diffs.filter(x=>x>0).reduce((a,b)=>a+b,0)/n;
+    const losses=Math.abs(diffs.filter(x=>x<0).reduce((a,b)=>a+b,0)/n);
+    const rs=gains/(losses||1e-9);
+    rsi.push(100-100/(1+rs));
+  }
+  return rsi;
+}
+function calcMACD(prices,s=12,l=26,signal=9){
+  const ema=(arr,n)=>{const k=2/(n+1);let e=[arr[0]];for(let i=1;i<arr.length;i++)e.push(arr[i]*k+e[i-1]*(1-k));return e;}
+  const emaS=ema(prices,s), emaL=ema(prices,l);
+  const dif=emaS.map((v,i)=>v-emaL[i]);
+  const dea=ema(dif,signal);
+  const macd=dif.map((v,i)=>2*(v-dea[i]));
+  return {dif,dea,macd};
+}
+function calcBollinger(prices,period=20){
+  const ma=calcMA(prices,period);
+  const upper=[],lower=[];
+  for(let i=0;i<prices.length;i++){
+    if(i<period-1){upper.push(null);lower.push(null);}
+    else{
+      const slice=prices.slice(i-period+1,i+1);
+      const mean=ma[i];
+      const std=Math.sqrt(slice.reduce((a,b)=>a+Math.pow(b-mean,2),0)/period);
+      upper.push(mean+2*std); lower.push(mean-2*std);
+    }
+  }
+  return {ma,upper,lower};
+}
+function calcVolatility(prices,days=30){
+  const pct=[];for(let i=1;i<prices.length;i++) pct.push((prices[i]-prices[i-1])/prices[i-1]);
+  const last=pct.slice(-days);
+  const avg=last.reduce((a,b)=>a+b,0)/last.length;
+  const variance=last.reduce((a,b)=>a+Math.pow(b-avg,2),0)/last.length;
+  return Math.sqrt(variance)*100;
+}
+function avg(arr){return arr.reduce((a,b)=>a+b,0)/arr.length;}
+function stddev(arr){const m=avg(arr);return Math.sqrt(arr.reduce((a,b)=>a+Math.pow(b-m,2),0)/arr.length);}
+function riskLabel(vol){
+  if(vol<2) return {label:"🟢 低風險",color:"#00a650",text:"波動率低，停損建議 -2%，獲利+5%可續抱。",sl:0.02};
+  if(vol<5) return {label:"🟡 中風險",color:"#f5a623",text:"波動率中等，停損 -3%~ -5%，建議分批進出。",sl:0.04};
+  return {label:"🔴 高風險",color:"#d90429",text:"波動率高，停損 -8% 內，僅建議半倉操作。",sl:0.08};
+}
+function getRSIBadge(v){if(v<30)return'badge-blue';if(v<50)return'badge-gray';if(v<70)return'badge-red';return'badge-red';}
+function format(num){return (num??'—').toFixed?num.toFixed(2):num;}
+
+// ===== Data =====
+async function getStockData(symbol){
+  const data=await fetchJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${symbol}.TW?range=1y&interval=1d`);
+  const r=data.chart.result[0];
+  const t=r.timestamp.map(t=>new Date(t*1000).toISOString().split('T')[0]);
+  const q=r.indicators.quote[0];
+  return {dates:t,open:q.open,high:q.high,low:q.low,close:q.close,volume:q.volume};
+}
+async function getBasicInfo(symbol){
+  try{
+    const d=await fetchJSON('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL');
+    const s=d.find(x=>x.Code===symbol);
+    if(!s) return {name:'未知公司',industry:'無分類'};
+    return {name:s.Name,industry:s.Industry||'無分類'};
+  }catch{return{name:'未知公司',industry:'無分類'};}
+}
+
+// ===== Gauges =====
+function drawRSIGauge(value){
+  const data=[{
+    type:"indicator",
+    mode:"gauge+number",
+    value:value,
+    title:{text:"RSI 強弱儀表",font:{size:14}},
+    gauge:{
+      axis:{range:[0,100]},
+      steps:[
+        {range:[0,30],color:"#cce5ff"},
+        {range:[30,50],color:"#e9ecef"},
+        {range:[50,70],color:"#f8d7da"},
+        {range:[70,100],color:"#f5c6cb"}
+      ],
+      threshold:{line:{color:"red",width:3},thickness:0.75,value:70}
+    }
+  }];
+  const layout={margin:{t:40,b:10,l:15,r:15},height:250};
+  Plotly.newPlot("rsiGauge",data,layout,{displayModeBar:false});
+}
+function drawMACDGauge(value,low,high){
+  // 我們把 MACD 正負的「合理區」畫出來
+  const maxRange = Math.max(Math.abs(low), Math.abs(high)) || 1;
+  const data=[{
+    type:"indicator",
+    mode:"gauge+number",
+    value:value,
+    title:{text:"MACD 動能儀表",font:{size:14}},
+    gauge:{
+      axis:{range:[-maxRange, maxRange]},
+      steps:[
+        {range:[-maxRange,0],color:"#e2e3e5"},
+        {range:[0,maxRange],color:"#d4edda"}
+      ],
+      threshold:{line:{color:"#28a745",width:3},thickness:0.7,value:0}
+    }
+  }];
+  const layout={margin:{t:40,b:10,l:15,r:15},height:250};
+  Plotly.newPlot("macdGauge",data,layout,{displayModeBar:false});
+}
+
+// ===== Trend Light & Hashtags =====
+function buildTrendLight(rsiVal, macdVal, ma20, ma60){
+  const div=document.getElementById('trendLight');
+  let txt="",color="";
+  if (rsiVal>55 && macdVal>0 && ma20>ma60){
+    txt="🟢 趨勢燈號：多頭進攻中（RSI > 55、MACD > 0、短均線在長均線之上）";
+    color="#00a650";
+  } else if (rsiVal>=45 && rsiVal<=55) {
+    txt="🟡 趨勢燈號：整理觀望（RSI 回到中性區，留意突破方向）";
+    color="#e6a100";
+  } else {
+    txt="🔴 趨勢燈號：偏空或轉弱（RSI < 45 或 MACD < 0）";
+    color="#d90429";
+  }
+  div.innerHTML=`<div style="color:${color}">${txt}</div>`;
+}
+function buildHashtags(rsiVal, macdVal, ma20, ma60, bollState, volRatio){
+  const box=document.getElementById('hashtags');
+  const tags=[];
+  if (rsiVal>55) tags.push("#多頭上揚");
+  if (macdVal>0) tags.push("#MACD轉正");
+  if (ma20>ma60) tags.push("#黃金交叉");
+  if (ma20<ma60) tags.push("#死亡交叉");
+  if (macdVal<0) tags.push("#動能轉空");
+  if (bollState==="偏窄") tags.push("#即將爆發");
+  if (volRatio>1.3) tags.push("#量能放大");
+  if (volRatio<0.7) tags.push("#無量上漲");
+  if (!tags.length) tags.push("#中性整理");
+  box.innerHTML = "<div class='section-title'>🏷️ 指標摘要 / Hashtag</div>" +
+    tags.map(t=>`<span class="hashtag">${t}</span>`).join("");
+}
+
+// ===== Main =====
+const form=document.getElementById('stockForm');
+form.onsubmit=async(e)=>{
+  e.preventDefault();
+  const sym=document.getElementById('symbol').value.trim();
+  const basic=document.getElementById('basic');
+  const summary=document.getElementById('summary');
+  basic.innerHTML="⏳ 讀取資料中...";
+  summary.innerHTML="";
+  try{
+    const [info,data]=await Promise.all([getBasicInfo(sym),getStockData(sym)]);
+    const {dates,open,high,low,close,volume}=data;
+    const latest=close.at(-1);
+
+    const rsi=calcRSI(close,14);
+    const macd=calcMACD(close);
+    const boll=calcBollinger(close,20);
+    const ma20=boll.ma;
+    const ma60=calcMA(close,60);
+    const vol=calcVolatility(close,30);
+
+    // MACD 區間
+    const macdSlice = macd.macd.slice(-60);
+    const macdMean = avg(macdSlice);
+    const macdStd  = stddev(macdSlice);
+    const macdLow  = (macdMean - macdStd).toFixed(2);
+    const macdHigh = (macdMean + macdStd).toFixed(2);
+
+    // 布林寬度
+    const widths=boll.upper.map((v,i)=>v&&boll.lower[i]?v-boll.lower[i]:null).filter(x=>x);
+    const wAvg=avg(widths.slice(-60));
+    const wNow=widths.at(-1);
+    let wState="正常";
+    if(wNow<wAvg*0.7) wState="偏窄";
+    else if(wNow>wAvg*1.3) wState="偏寬";
+
+    // 量能
+    const vol20=avg(volume.slice(-20));
+    const volRatio=volume.at(-1)/vol20;
+    const volAdvice=volRatio>1.3?"放量上攻：多方確認。":volRatio<0.7?"量縮上漲：易拉回。":"量能正常：趨勢穩定。";
+
+    // 風險與停損
+    const risk=riskLabel(vol);
+    const stopLoss=(latest*(1-risk.sl)).toFixed(2);
+    const target=(latest*1.12).toFixed(2);
+
+    // Render basic
+    basic.innerHTML=`
+      <h5>${sym}.TW　${info.name}</h5>
+      <p>產業：${info.industry}　｜　現價：<b>${latest.toFixed(2)}</b> 元　｜　更新：${dates.at(-1)}</p>
+    `;
+
+    // Summary
+    summary.innerHTML=`
+      <h5>📋 綜合分析　<span class="trend-up">📈 強勢多頭</span></h5>
+      <div class="mb-2">
+        <span class="metric-badge ${getRSIBadge(rsi.at(-1))}">RSI(14)：${format(rsi.at(-1))}
+          <span class="small-hint">(50以上偏多，70以上過熱，30以下超賣)</span>
+        </span>
+        <span class="metric-badge badge-gray">MACD：${format(macd.macd.at(-1))}（區間：${macdLow} ~ ${macdHigh}）
+          <span class="small-hint">(正值代表多頭動能，負值代表轉弱)</span>
+        </span>
+        <span class="metric-badge badge-gray">布林寬度：${format(wNow)} 元（平均 ${wAvg.toFixed(2)} 元，${wState}）
+          <span class="small-hint">(偏窄＝壓縮整理，偏寬＝波動加劇)</span>
+        </span>
+        <span class="metric-badge badge-gray">波動率(30d)：${vol.toFixed(2)}%
+          <span class="small-hint">(越高代表價格變動越劇烈)</span>
+        </span>
+      </div>
+      <div class="mb-2">
+        <span class="section-title">⚠️ 風險分析：</span>
+        <span class="metric-badge" style="background:${risk.color}20;color:${risk.color}">${risk.label}</span>
+        <span class="small-hint">${risk.text}</span>
+      </div>
+      <div class="mb-2">
+        <span class="section-title">📊 量能分析：</span>
+        <span class="metric-badge badge-gray">近期量：${volume.at(-1)}　平均量：${vol20.toFixed(0)}</span>
+        <span class="small-hint">${volAdvice}</span>
+      </div>
+      <div class="mb-2">
+        <span class="section-title">🧠 具體建議：</span>
+        <div class="small-hint">
+          目前為強勢多頭格局，可考慮：
+          <ul>
+            <li>進場區：${(latest*0.98).toFixed(2)} ~ ${latest.toFixed(2)} 元</li>
+            <li>停損價：${stopLoss} 元（依目前風險等級：${risk.label}）</li>
+            <li>第一目標：${target} 元（約 +12%），達標可先出 1/2</li>
+            <li>分批策略：先投入 50%，其餘待回測布林中軌或 MA20 時加碼</li>
+            <li>若 MACD 轉負或 RSI > 75，建議先減碼 1/3</li>
+          </ul>
+        </div>
+      </div>
+    `;
+
+    // Draw gauges & lights & hashtags
+    drawRSIGauge(rsi.at(-1));
+    drawMACDGauge(macd.macd.at(-1), parseFloat(macdLow), parseFloat(macdHigh));
+    buildTrendLight(rsi.at(-1), macd.macd.at(-1), ma20.at(-1), ma60.at(-1));
+    buildHashtags(rsi.at(-1), macd.macd.at(-1), ma20.at(-1), ma60.at(-1), wState, volRatio);
+
+    // Chart
+    const candle={x:dates,open,high,low,close,type:'candlestick',name:'K線',
+      increasing:{line:{color:'#00b050'}},decreasing:{line:{color:'#d00000'}}};
+    const ma20L={x:dates,y:ma20,type:'scatter',mode:'lines',name:'MA20',line:{color:'#ffa500'}};
+    const ma60L={x:dates,y:ma60,type:'scatter',mode:'lines',name:'MA60',line:{color:'#007bff'}};
+    const layout={height:650,legend:{orientation:'h'},xaxis:{rangeslider:{visible:false}},yaxis:{title:'價格'}};
+    Plotly.newPlot('chart',[candle,ma20L,ma60L],layout,{responsive:true});
+
+  }catch(err){
+    console.error(err);
+    document.getElementById('basic').innerHTML="⚠️ 無法取得資料，請確認代碼。";
+  }
+};
+</script>
+</body>
+</html>
